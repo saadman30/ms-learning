@@ -11,12 +11,12 @@ curl -s -X POST "$BASE_URL/debug/reset-inventory" \
 
 curl -s -X POST "$BASE_URL/metrics/reset" > /dev/null
 
-echo "Running autocannon (500 connections) against POST /orders ..."
+echo "Running autocannon (500 connections) against POST /orders/sync ..."
 npx --yes autocannon -c 500 -a 500 -m POST \
   -H 'Content-Type: application/json' \
-  -b "{\"product_id\": $PRODUCT_ID, \"quantity\": 1}" \
-  "$BASE_URL/orders"
+  -b "{\"productId\": $PRODUCT_ID, \"quantity\": 1}" \
+  "$BASE_URL/orders/sync"
 
 echo ""
-echo "=== Metrics after safe run ==="
+echo "=== Metrics after sync run ==="
 curl -s "$BASE_URL/metrics" | jq .

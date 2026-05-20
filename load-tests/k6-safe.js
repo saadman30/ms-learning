@@ -19,8 +19,8 @@ export const options = {
 
 export default function () {
   const res = http.post(
-    `${BASE_URL}/orders`,
-    JSON.stringify({ product_id: PRODUCT_ID, quantity: QUANTITY }),
+    `${BASE_URL}/orders/sync`,
+    JSON.stringify({ productId: PRODUCT_ID, quantity: QUANTITY }),
     {
       headers: {
         'Content-Type': 'application/json',

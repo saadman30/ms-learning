@@ -22,7 +22,7 @@ export const options = {
 export default function () {
   const res = http.post(
     `${BASE_URL}/orders/unsafe`,
-    JSON.stringify({ product_id: PRODUCT_ID, quantity: QUANTITY }),
+    JSON.stringify({ productId: PRODUCT_ID, quantity: QUANTITY }),
     { headers: { 'Content-Type': 'application/json' } },
   );
 

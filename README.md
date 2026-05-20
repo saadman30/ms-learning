@@ -1,15 +1,18 @@
-# Core Monolith — Inventory & Orders Learning Lab
+# Distributed Systems Learning Lab — Inventory & Orders
 
-A deliberately small NestJS + PostgreSQL service to study **transactions**, **row locking**, **race conditions**, and **failure modes** before distributed systems.
+A deliberately small NestJS service to learn **async workflows**, **queue-based processing**, **retries**, **eventual consistency**, and **idempotency**—before microservices.
 
-Two order endpoints contrast broken vs correct behavior under **500 concurrent requests**.
+Evolution path:
+
+1. **Phase 1 (sync):** `POST /orders/sync` — transaction + `SELECT ... FOR UPDATE` in the request.
+2. **Phase 2 (async):** `POST /orders` — create `PENDING` order, enqueue BullMQ job, return immediately; worker completes processing.
 
 ## Stack
 
 - NestJS (TypeScript)
-- PostgreSQL 16
-- `pg` (raw SQL only — no ORM)
-- Docker Compose
+- PostgreSQL 16 (raw SQL via `pg`)
+- Redis 7 + BullMQ
+- Docker Compose: `api`, `worker`, `postgres`, `redis`
 
 ## Quick start (Docker)
 
@@ -17,49 +20,51 @@ Two order endpoints contrast broken vs correct behavior under **500 concurrent r
 docker compose up --build
 ```
 
-- API: http://localhost:3000
-- Postgres: `localhost:5432` (user/pass/db: `postgres` / `postgres` / `core_monolith`)
+| Service | URL / port |
+|---------|------------|
+| API | http://localhost:3000 |
+| Postgres | `localhost:5432` |
+| Redis | `localhost:6379` |
 
-Migrations and seed run automatically on container start.
+Migrations run on API startup. Worker starts after API.
 
 ## Quick start (local)
 
 ```bash
-# Terminal 1 — database only
-docker compose up postgres
+docker compose up postgres redis -d
 
-# Terminal 2 — app
 cp .env.example .env
 npm install
 npm run db:migrate
+
+# Terminal 1 — API
 npm run start:dev
+
+# Terminal 2 — worker
+npm run start:worker:dev
 ```
 
 ## API
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/orders` | **Safe** — transaction + `SELECT ... FOR UPDATE` |
-| `POST` | `/orders/unsafe` | **Broken** — no transaction, no lock |
-| `GET` | `/metrics` | Runtime + DB inventory snapshot |
-| `POST` | `/metrics/reset` | Reset in-memory counters |
-| `GET` | `/debug/pg_locks` | PostgreSQL lock introspection |
-| `GET` | `/debug/pg_stat_activity` | Active queries / waits |
+| `POST` | `/orders` | **Async** — `PENDING` + queue job, fast response |
+| `POST` | `/orders/sync` | **Sync** — full transaction in request (Phase 1) |
+| `POST` | `/orders/unsafe` | **Broken** — no lock (concurrency demo) |
+| `GET` | `/metrics` | Queue depth, worker stats, inventory, pending orders |
+| `POST` | `/metrics/reset` | Reset in-memory request latency counters |
+| `GET` | `/debug/pg_locks` | Lock introspection |
+| `GET` | `/debug/pg_stat_activity` | Active queries |
 | `POST` | `/debug/reset-inventory` | Reset stock between experiments |
 
-### Create order
+### Create order (async)
 
 ```bash
-# Safe
 curl -X POST http://localhost:3000/orders \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: my-key-123' \
-  -d '{"product_id": 1, "quantity": 1}'
-
-# Unsafe (intentionally racy)
-curl -X POST http://localhost:3000/orders/unsafe \
-  -H 'Content-Type: application/json' \
-  -d '{"product_id": 1, "quantity": 1}'
+  -d '{"productId": 1, "quantity": 1}'
+# → { "orderId": 1, "status": "PENDING" }
 ```
 
 ### Metrics
@@ -72,95 +77,78 @@ curl http://localhost:3000/metrics | jq .
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `ARTIFICIAL_TX_DELAY` | `false` | When `true`, runs `pg_sleep(1)` inside safe transactions |
+| `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | BullMQ connection |
+| `WORKER_CONCURRENCY` | `2` | Parallel jobs per worker |
+| `BULLMQ_JOB_ATTEMPTS` | `3` | Max retries |
+| `BULLMQ_BACKOFF_DELAY_MS` | `1000` | Exponential backoff base |
+| `SIMULATE_RANDOM_FAILURE` | `false` | 30% worker failures (Experiment 1) |
+| `ARTIFICIAL_WORKER_DELAY_MS` | `0` | Slow worker / queue buildup (Experiment 3) |
+| `ARTIFICIAL_TX_DELAY` | `false` | `pg_sleep(1)` in sync path |
 
-Enable for lock-contention experiments:
+Example — enable experiments:
 
 ```bash
-ARTIFICIAL_TX_DELAY=true docker compose up --build
+SIMULATE_RANDOM_FAILURE=true ARTIFICIAL_WORKER_DELAY_MS=5000 docker compose up -d --build
 ```
 
 ## Load testing
 
-**Before each run**, reset stock and metrics:
+Reset before each run:
 
 ```bash
 curl -X POST http://localhost:3000/debug/reset-inventory \
   -H 'Content-Type: application/json' \
   -d '{"product_id": 1, "stock": 100}'
-
 curl -X POST http://localhost:3000/metrics/reset
 ```
 
-### k6 (500 VUs, 500 iterations)
-
-Install: https://k6.io/docs/get-started/installation/
+### Compare sync vs async (k6, 500 VUs)
 
 ```bash
-# Unsafe — expect overselling / constraint failures / inconsistent totals
-k6 run load-tests/k6-unsafe.js
+# Phase 1 — high request latency (blocking)
+k6 run load-tests/k6-sync.js
 
-# Safe — expect at most 100 successful orders if stock=100, quantity=1
-k6 run load-tests/k6-safe.js
-
-# With artificial lock delay
-ARTIFICIAL_TX_DELAY=true docker compose up -d --build
-k6 run load-tests/k6-safe.js
+# Phase 2 — low request latency, queue backlog
+k6 run load-tests/k6-async.js
 ```
-
-Optional env: `BASE_URL`, `PRODUCT_ID`, `QUANTITY`.
 
 ### autocannon
 
 ```bash
 chmod +x load-tests/autocannon-*.sh
-./load-tests/autocannon-unsafe.sh
-./load-tests/autocannon-safe.sh
+./load-tests/autocannon-sync.sh
+./load-tests/autocannon-async.sh
 ```
 
-Watch app logs for `[tx] transaction start`, `lock acquired`, `commit` / `rollback`.
-
-During safe + delay tests, in another terminal:
+While async test runs:
 
 ```bash
-curl http://localhost:3000/debug/pg_locks | jq .
-curl http://localhost:3000/debug/pg_stat_activity | jq .
+watch -n1 'curl -s http://localhost:3000/metrics | jq "{queue:.queue,pending:.database.pending_orders}"'
 ```
 
-## Expected results
+## Learning docs
 
-**Unsafe (`POST /orders/unsafe`)** with 500 concurrent requests for `quantity: 1` and `stock: 100`:
-
-- More than 100 orders may be attempted; many succeed before stock hits 0
-- Some requests fail with `409` (CHECK constraint) or `400` (late insufficient stock)
-- `GET /metrics` → `database.order_count` can exceed remaining stock logic
-
-**Safe (`POST /orders`)** with same load:
-
-- At most 100 orders for that product (if stock was 100)
-- Remaining stock ≥ 0 always
-- Higher latency when `ARTIFICIAL_TX_DELAY=true` due to lock queueing
+- [docs/REQUEST_FLOW.md](./docs/REQUEST_FLOW.md) — **request-level walkthrough** with curl examples and timelines
+- [docs/ASYNC_ARCHITECTURE.md](./docs/ASYNC_ARCHITECTURE.md) — queue design, experiments, sync vs async
+- [docs/CONCURRENCY.md](./docs/CONCURRENCY.md) — locking, races, unsafe endpoint
 
 ## Project layout
 
 ```
 src/
-  database/     # pg Pool + connection retry
-  orders/       # unsafe vs safe SQL flows
-  metrics/      # in-memory counters + DB snapshot
-  debug/        # pg_locks, reset inventory
-sql/            # schema + seed
-load-tests/     # k6 + autocannon scripts
-docs/           # CONCURRENCY.md deep dive
+  database/       # pg Pool
+  queue/          # BullMQ producer (API)
+  worker/         # BullMQ consumer (separate process)
+  orders/         # async + sync + unsafe flows
+  metrics/        # request latency + queue metrics
+  debug/
+sql/              # schema migrations
+load-tests/       # k6 + autocannon
+docs/
 ```
-
-## Learning doc
-
-See [docs/CONCURRENCY.md](./docs/CONCURRENCY.md) for race conditions, locking, isolation, and unsafe vs safe comparison.
 
 ## Architecture constraints (intentional)
 
-- Controller → Service → raw SQL
-- No ORM, repositories, CQRS, queues, or DDD layers
-
-This keeps the experiment focused on **database behavior**.
+- Controller → Service → Queue → Worker → raw SQL
+- No ORM, Kafka, RabbitMQ, CQRS, or DDD layers
+- Separate `api` and `worker` containers to observe failures and retries

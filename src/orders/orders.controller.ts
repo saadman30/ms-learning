@@ -13,13 +13,24 @@ import { OrdersService } from './orders.service';
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
+  /** Phase 2: async — PENDING order + queue job, immediate response */
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  createSafe(
+  createAsync(
     @Body() dto: CreateOrderDto,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.ordersService.createOrderSafe(dto, idempotencyKey);
+    return this.ordersService.createOrderAsync(dto, idempotencyKey);
+  }
+
+  /** Phase 1 comparison: sync transaction in request */
+  @Post('sync')
+  @HttpCode(HttpStatus.CREATED)
+  createSync(
+    @Body() dto: CreateOrderDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.ordersService.createOrderSync(dto, idempotencyKey);
   }
 
   @Post('unsafe')

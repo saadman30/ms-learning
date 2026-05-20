@@ -15,7 +15,17 @@ services:
       timeout: 5s
       retries: 10
 
-  app:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  api:
     build: .
     ports:
       - "3000:3000"
@@ -26,10 +36,44 @@ services:
       DATABASE_USER: postgres
       DATABASE_PASSWORD: postgres
       DATABASE_NAME: core_monolith
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
       ARTIFICIAL_TX_DELAY: "false"
+      ARTIFICIAL_WORKER_DELAY_MS: "0"
+      SIMULATE_RANDOM_FAILURE: "false"
+      BULLMQ_JOB_ATTEMPTS: "3"
+      BULLMQ_BACKOFF_DELAY_MS: "1000"
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["sh", "-c", "node scripts/migrate.js && node dist/main.js"]
+    restart: on-failure
+
+  worker:
+    build: .
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: core_monolith
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      WORKER_CONCURRENCY: "2"
+      ARTIFICIAL_WORKER_DELAY_MS: "0"
+      SIMULATE_RANDOM_FAILURE: "false"
+      BULLMQ_JOB_ATTEMPTS: "3"
+      BULLMQ_BACKOFF_DELAY_MS: "1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    command: ["node", "dist/worker/main.js"]
     restart: on-failure
 
 volumes:

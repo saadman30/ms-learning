@@ -15,7 +15,7 @@ curl -s -X POST "$BASE_URL/metrics/reset" > /dev/null
 echo "Running autocannon (500 connections) against POST /orders/unsafe ..."
 npx --yes autocannon -c 500 -a 500 -m POST \
   -H 'Content-Type: application/json' \
-  -b "{\"product_id\": $PRODUCT_ID, \"quantity\": 1}" \
+  -b "{\"productId\": $PRODUCT_ID, \"quantity\": 1}" \
   "$BASE_URL/orders/unsafe"
 
 echo ""

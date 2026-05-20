@@ -3,7 +3,7 @@ import { IsInt, IsPositive, Min } from 'class-validator';
 export class CreateOrderDto {
   @IsInt()
   @Min(1)
-  product_id!: number;
+  productId!: number;
 
   @IsInt()
   @IsPositive()
