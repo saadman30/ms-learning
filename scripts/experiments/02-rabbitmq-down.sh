@@ -3,7 +3,7 @@
 set -euo pipefail
 
 echo "=== Stopping RabbitMQ ==="
-docker compose -f docker-compose.microservices.yml stop rabbitmq
+docker compose stop rabbitmq
 
 echo "=== Creating order (DB commit succeeds, outbox stays unpublished) ==="
 curl -s -X POST http://localhost:3001/orders \
@@ -16,4 +16,4 @@ echo "=== Order metrics — outbox backlog ==="
 curl -s http://localhost:3001/metrics | jq '.outbox'
 
 echo "=== Restart RabbitMQ — outbox publisher drains ==="
-echo "docker compose -f docker-compose.microservices.yml start rabbitmq"
+echo "docker compose start rabbitmq"

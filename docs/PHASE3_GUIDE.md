@@ -2,7 +2,9 @@
 
 This is the main learning document for **Phase 3**. It explains *why* the system is shaped this way, *what* happens on a single order from HTTP to notification, and *how* to read the code, run experiments, and debug distributed behavior.
 
-If you already know Phase 1 (sync) and Phase 2 (async monolith + BullMQ), start with [Evolution: why Phase 3 exists](#evolution-why-phase-3-exists). If you want a shorter reference, see [MICROSERVICES_ARCHITECTURE.md](./MICROSERVICES_ARCHITECTURE.md).
+Earlier learning phases (sync monolith, async BullMQ) are maintained on **other branches**. This repo is Phase 3 only.
+
+For a shorter reference, see [MICROSERVICES_ARCHITECTURE.md](./MICROSERVICES_ARCHITECTURE.md).
 
 ---
 
@@ -30,21 +32,15 @@ If you already know Phase 1 (sync) and Phase 2 (async monolith + BullMQ), start 
 
 ---
 
-## Evolution: why Phase 3 exists
+## Why this architecture exists
 
-| Phase | You learn… |
-|-------|------------|
-| **1 — Sync monolith** | Transactions and row locks (`FOR UPDATE`) keep data correct in one database. |
-| **2 — Async monolith** | Queues decouple *request latency* from *processing latency*; retries need idempotent workers. |
-| **3 — Microservices** | **No shared database**; coordination moves to **messages**, **sagas**, and **idempotent consumers**. |
-
-Phase 2 still had one PostgreSQL: the API and worker could participate in the same transactional worldview. Phase 3 removes that comfort:
+This phase teaches what changes when you **split one system into services with separate databases**:
 
 - Order service **does not** know current stock.
-- Inventory service **does not** know order UI state.
-- Nothing can `BEGIN` a transaction across both DBs.
+- Inventory service **does not** own order lifecycle UI state.
+- Nothing can `BEGIN` a transaction across both databases.
 
-So you practice what production distributed systems actually do: **eventual consistency**, **at-least-once delivery**, **outbox**, **DLQ**, and **correlation IDs**.
+Coordination moves to **messages**, **sagas**, and **idempotent consumers**. You practice **eventual consistency**, **at-least-once delivery**, **outbox**, **DLQ**, and **correlation IDs** — the default mode in production distributed systems.
 
 ---
 
@@ -86,7 +82,7 @@ Think in **four layers**, not one “app”:
 
 ## Infrastructure map
 
-Docker Compose file: `docker-compose.microservices.yml`
+Docker Compose file: `docker-compose.yml`
 
 ```
                     ┌──────────────┐
@@ -150,7 +146,7 @@ Docker Compose file: `docker-compose.microservices.yml`
 ### Prerequisites
 
 ```bash
-docker compose -f docker-compose.microservices.yml up --build
+docker compose up --build
 
 # Optional: full automated check
 ./scripts/e2e-microservices.sh
@@ -202,7 +198,7 @@ curl -i -X POST http://localhost:3001/orders \
 **Verify order DB:**
 
 ```bash
-docker compose -f docker-compose.microservices.yml exec postgres-order \
+docker compose exec postgres-order \
   psql -U postgres -d order_db -c \
   "SELECT id, status, correlation_id FROM orders WHERE id=1;"
 ```
@@ -382,7 +378,7 @@ Stores orchestrator metadata per order:
 Inspect:
 
 ```bash
-docker compose -f docker-compose.microservices.yml exec postgres-order \
+docker compose exec postgres-order \
   psql -U postgres -d order_db -c \
   "SELECT * FROM saga_state WHERE order_id=1;"
 ```
@@ -597,7 +593,7 @@ Republish to learning.events (same routing key)
 ./scripts/experiments/05-enable-random-failures.sh
 
 # Watch logs
-docker compose -f docker-compose.microservices.yml logs -f inventory-service
+docker compose logs -f inventory-service
 ```
 
 Look for log statuses: `failed` → `retry_wait` → `processed` or `dlq`.
@@ -621,18 +617,6 @@ Or metrics: `curl -s http://localhost:3002/metrics | jq '.consumer.dlq_count'`
 
 A UI must **poll** `GET /orders/:id` or use push notifications — not assume 201 means “shipped.”
 
-### Compare to Phase 2
-
-| | Phase 2 monolith | Phase 3 microservices |
-|--|------------------|------------------------|
-| Pending state | `PENDING` in same DB as stock | `INVENTORY_REQUESTED` — stock elsewhere |
-| “Done” for user | Worker sets `COMPLETED` | Order `CONFIRMED` after *two* message hops |
-| Failure visibility | `job_logs`, BullMQ | RabbitMQ retry/DLQ + per-service metrics |
-
-### Compare to Phase 1
-
-Phase 1 `POST /orders/sync` returns when stock is already decremented — **immediate consistency**, higher latency under load.
-
 ---
 
 ## Observability
@@ -647,7 +631,7 @@ Phase 1 `POST /orders/sync` returns when stock is already decremented — **imme
 
 ```bash
 CID="my-trace-001"
-docker compose -f docker-compose.microservices.yml logs 2>&1 | grep "$CID"
+docker compose logs 2>&1 | grep "$CID"
 ```
 
 ### Structured logs
@@ -692,7 +676,7 @@ curl -s http://localhost:3003/metrics | jq .
 | 4 | `04-slow-consumer.sh` | `ARTIFICIAL_CONSUMER_DELAY_MS=10000` | Long gap between `INVENTORY_REQUESTED` and `CONFIRMED` |
 | 5 | `05-enable-random-failures.sh` | `SIMULATE_RANDOM_FAILURE=true` | Retries in logs; possible DLQ after max attempts |
 
-**Database failure (manual):** `docker compose -f docker-compose.microservices.yml stop postgres-inventory` — consumers fail, retry, queue grows; restart DB and service to recover.
+**Database failure (manual):** `docker compose stop postgres-inventory` — consumers fail, retry, queue grows; restart DB and service to recover.
 
 ---
 
@@ -711,8 +695,7 @@ Recommended reading order:
 ### Build commands
 
 ```bash
-npm run build:micro          # all three services
-npm run build:all            # monolith + microservices
+npm run build                # all three services
 
 # Run single service locally (needs infra up)
 npm run db:migrate:order
@@ -741,14 +724,14 @@ Each service is a NestJS app with:
 ### Docker (recommended)
 
 ```bash
-docker compose -f docker-compose.microservices.yml up --build
+docker compose up --build
 ./scripts/e2e-microservices.sh
 ```
 
 ### Local processes (advanced)
 
 ```bash
-docker compose -f docker-compose.microservices.yml up rabbitmq postgres-order postgres-inventory postgres-notification -d
+docker compose up rabbitmq postgres-order postgres-inventory postgres-notification -d
 
 npm install && npm run build:micro
 
@@ -779,18 +762,6 @@ k6 run load-tests/k6-microservices.js
 
 ---
 
-## Phase comparison cheat sheet
-
-| Question | Phase 1 | Phase 2 | Phase 3 |
-|----------|---------|---------|---------|
-| How many databases? | 1 | 1 | 3 |
-| Message bus | None | Redis/BullMQ | RabbitMQ |
-| Who decrements stock? | API in request | Worker | inventory-service |
-| Client “done” means… | Order complete | Order accepted | Order accepted |
-| Cross-service transaction? | N/A (monolith) | N/A | **Impossible** |
-| Idempotency needed where? | API optional | API + worker | API + every consumer |
-| Primary failure backlog | Blocked HTTP | Redis queue | RabbitMQ queues + outbox |
-
 ---
 
 ## Common misconceptions
@@ -805,7 +776,7 @@ There is no distributed `BEGIN` across `order_db` and `inventory_db`. Use saga s
 It does not. At-least-once is the practical assumption; dedup on `eventId` is mandatory.
 
 **“The outbox is optional sugar.”**  
-Without it, DB/broker races create lost or duplicate events under failures — the Phase 2 “orphan PENDING order when Redis is down” lesson, but for AMQP.
+Without it, DB/broker races create lost or duplicate events under failures (e.g. order saved but event never published).
 
 **“Microservices are faster.”**  
 They trade **request** speed for **operational** complexity. Phase 3 adds network hops; the win is isolation and independent scaling — not magic latency.
@@ -818,9 +789,8 @@ DLQ means “this message needs human or tooling attention.” It is a safety va
 ## Related documentation
 
 - [MICROSERVICES_ARCHITECTURE.md](./MICROSERVICES_ARCHITECTURE.md) — condensed architecture reference
-- [ASYNC_ARCHITECTURE.md](./ASYNC_ARCHITECTURE.md) — Phase 2 BullMQ monolith
-- [REQUEST_FLOW.md](./REQUEST_FLOW.md) — Phase 1/2 step-by-step HTTP flows
-- [CONCURRENCY.md](./CONCURRENCY.md) — `FOR UPDATE` and race conditions (still applies in inventory-service)
+
+Inventory reservation uses `SELECT … FOR UPDATE` inside a local transaction — the same locking idea as a monolith, but scoped to one service’s database.
 
 ---
 

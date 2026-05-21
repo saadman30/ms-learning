@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
-COPY sql ./sql
+COPY services ./services
+COPY shared ./shared
 COPY scripts ./scripts
-EXPOSE 3000
-CMD ["sh", "-c", "node scripts/migrate.js && node dist/main.js"]
+EXPOSE 3001

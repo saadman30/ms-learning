@@ -1,80 +1,167 @@
 services:
-  postgres:
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+
+  postgres-order:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: core_monolith
+      POSTGRES_DB: order_db
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_order_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d core_monolith"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d order_db"]
       interval: 2s
       timeout: 5s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
+  postgres-inventory:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: inventory_db
     ports:
-      - "6379:6379"
+      - "5434:5432"
+    volumes:
+      - postgres_inventory_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d inventory_db"]
       interval: 2s
       timeout: 5s
       retries: 10
 
-  api:
+  postgres-notification:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: notification_db
+    ports:
+      - "5435:5432"
+    volumes:
+      - postgres_notification_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d notification_db"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  order-service:
     build: .
     ports:
-      - "3000:3000"
+      - "3001:3001"
     environment:
-      PORT: 3000
-      DATABASE_HOST: postgres
+      PORT: 3001
+      SERVICE_NAME: order-service
+      DATABASE_HOST: postgres-order
       DATABASE_PORT: 5432
       DATABASE_USER: postgres
       DATABASE_PASSWORD: postgres
-      DATABASE_NAME: core_monolith
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      ARTIFICIAL_TX_DELAY: "false"
-      ARTIFICIAL_WORKER_DELAY_MS: "0"
+      DATABASE_NAME: order_db
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
       SIMULATE_RANDOM_FAILURE: "false"
-      BULLMQ_JOB_ATTEMPTS: "3"
-      BULLMQ_BACKOFF_DELAY_MS: "1000"
+      ARTIFICIAL_CONSUMER_DELAY_MS: "0"
+      RABBITMQ_MAX_RETRIES: "3"
+      RABBITMQ_BACKOFF_BASE_MS: "1000"
     depends_on:
-      postgres:
+      postgres-order:
         condition: service_healthy
-      redis:
+      rabbitmq:
         condition: service_healthy
-    command: ["sh", "-c", "node scripts/migrate.js && node dist/main.js"]
+    command:
+      [
+        "sh",
+        "-c",
+        "SQL_DIR=services/order-service/sql DATABASE_HOST=postgres-order DATABASE_NAME=order_db node scripts/migrate-service.js && node dist/services/order-service/services/order-service/src/main.js",
+      ]
     restart: on-failure
 
-  worker:
+  inventory-service:
     build: .
+    ports:
+      - "3002:3002"
     environment:
-      DATABASE_HOST: postgres
+      PORT: 3002
+      SERVICE_NAME: inventory-service
+      DATABASE_HOST: postgres-inventory
       DATABASE_PORT: 5432
       DATABASE_USER: postgres
       DATABASE_PASSWORD: postgres
-      DATABASE_NAME: core_monolith
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      WORKER_CONCURRENCY: "2"
-      ARTIFICIAL_WORKER_DELAY_MS: "0"
+      DATABASE_NAME: inventory_db
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
       SIMULATE_RANDOM_FAILURE: "false"
-      BULLMQ_JOB_ATTEMPTS: "3"
-      BULLMQ_BACKOFF_DELAY_MS: "1000"
+      ARTIFICIAL_CONSUMER_DELAY_MS: "0"
+      RABBITMQ_MAX_RETRIES: "3"
     depends_on:
-      postgres:
+      postgres-inventory:
         condition: service_healthy
-      redis:
+      rabbitmq:
         condition: service_healthy
-      api:
+      order-service:
         condition: service_started
-    command: ["node", "dist/worker/main.js"]
+    command:
+      [
+        "sh",
+        "-c",
+        "SQL_DIR=services/inventory-service/sql DATABASE_HOST=postgres-inventory DATABASE_NAME=inventory_db node scripts/migrate-service.js && node dist/services/inventory-service/services/inventory-service/src/main.js",
+      ]
+    restart: on-failure
+
+  notification-service:
+    build: .
+    ports:
+      - "3003:3003"
+    environment:
+      PORT: 3003
+      SERVICE_NAME: notification-service
+      DATABASE_HOST: postgres-notification
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: notification_db
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      NOTIFICATION_DELAY_MS: "500"
+      ARTIFICIAL_CONSUMER_DELAY_MS: "0"
+    depends_on:
+      postgres-notification:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      order-service:
+        condition: service_started
+    command:
+      [
+        "sh",
+        "-c",
+        "SQL_DIR=services/notification-service/sql DATABASE_HOST=postgres-notification DATABASE_NAME=notification_db node scripts/migrate-service.js && node dist/services/notification-service/services/notification-service/src/main.js",
+      ]
     restart: on-failure
 
 volumes:
-  postgres_data:
+  postgres_order_data:
+  postgres_inventory_data:
+  postgres_notification_data:

@@ -4,7 +4,7 @@ set -euo pipefail
 
 echo "=== Restart inventory with 10s artificial delay ==="
 ARTIFICIAL_CONSUMER_DELAY_MS=10000 \
-  docker compose -f docker-compose.microservices.yml up -d --build inventory-service
+  docker compose up -d --build inventory-service
 
 sleep 3
 curl -s -X POST http://localhost:3001/orders \

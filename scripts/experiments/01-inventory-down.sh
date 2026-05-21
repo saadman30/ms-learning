@@ -3,7 +3,7 @@
 set -euo pipefail
 
 echo "=== Stopping inventory-service ==="
-docker compose -f docker-compose.microservices.yml stop inventory-service
+docker compose stop inventory-service
 
 echo "=== Creating orders (inventory consumer offline) ==="
 for i in $(seq 1 5); do
@@ -17,4 +17,4 @@ echo "=== Order service metrics (outbox backlog expected) ==="
 curl -s http://localhost:3001/metrics | jq '{outbox,queues,database}'
 
 echo "=== RabbitMQ management UI: http://localhost:15672 (guest/guest) ==="
-echo "=== Restart inventory: docker compose -f docker-compose.microservices.yml start inventory-service ==="
+echo "=== Restart inventory: docker compose start inventory-service ==="

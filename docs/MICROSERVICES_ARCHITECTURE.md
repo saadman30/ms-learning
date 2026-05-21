@@ -4,13 +4,7 @@
 
 This phase splits the learning lab into **three independent services** that communicate **only via RabbitMQ**. Each service owns its PostgreSQL database. There is no shared schema and no distributed transaction.
 
-## Evolution
-
-| Phase | Shape | Consistency | Coordination |
-|-------|--------|-------------|--------------|
-| 1 Sync monolith | One API + one DB | Immediate | Single transaction |
-| 2 Async monolith | API + worker + Redis queue | Eventual (queue) | One DB, background jobs |
-| 3 Microservices | 3 services + RabbitMQ | Eventual (messages) | Saga + messages |
+Phase 1 (sync) and Phase 2 (async BullMQ monolith) are on other branches. This branch is **Phase 3 only**: 3 services + RabbitMQ, eventual consistency via saga.
 
 ## Services
 
@@ -113,13 +107,13 @@ On handler failure:
 Enable simulation:
 
 ```bash
-SIMULATE_RANDOM_FAILURE=true docker compose -f docker-compose.microservices.yml up -d --build inventory-service
+SIMULATE_RANDOM_FAILURE=true docker compose up -d --build inventory-service
 ```
 
 ## Quick start
 
 ```bash
-docker compose -f docker-compose.microservices.yml up --build
+docker compose up --build
 ```
 
 | Endpoint | URL |
@@ -204,7 +198,7 @@ services/
   order-service/
   inventory-service/
   notification-service/
-docker-compose.microservices.yml
+docker-compose.yml
 docs/MICROSERVICES_ARCHITECTURE.md
 scripts/experiments/
 ```
@@ -218,7 +212,4 @@ scripts/experiments/
 
 ## Related docs
 
-- [PHASE3_GUIDE.md](./PHASE3_GUIDE.md) — **complete Phase 3 learning guide**
-- [ASYNC_ARCHITECTURE.md](./ASYNC_ARCHITECTURE.md) — Phase 2 queue monolith
-- [REQUEST_FLOW.md](./REQUEST_FLOW.md) — Phase 1/2 request paths
-- [CONCURRENCY.md](./CONCURRENCY.md) — locking fundamentals
+- [PHASE3_GUIDE.md](./PHASE3_GUIDE.md) — **complete learning guide**
