@@ -4,5 +4,45 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true
+  },
+  "monorepo": true,
+  "root": "services/order-service",
+  "projects": {
+    "monolith": {
+      "type": "application",
+      "root": ".",
+      "entryFile": "main",
+      "sourceRoot": "src",
+      "compilerOptions": {
+        "tsConfigPath": "tsconfig.json"
+      }
+    },
+    "order-service": {
+      "type": "application",
+      "root": "services/order-service",
+      "entryFile": "main",
+      "sourceRoot": "services/order-service/src",
+      "compilerOptions": {
+        "tsConfigPath": "services/order-service/tsconfig.app.json"
+      }
+    },
+    "inventory-service": {
+      "type": "application",
+      "root": "services/inventory-service",
+      "entryFile": "main",
+      "sourceRoot": "services/inventory-service/src",
+      "compilerOptions": {
+        "tsConfigPath": "services/inventory-service/tsconfig.app.json"
+      }
+    },
+    "notification-service": {
+      "type": "application",
+      "root": "services/notification-service",
+      "entryFile": "main",
+      "sourceRoot": "services/notification-service/src",
+      "compilerOptions": {
+        "tsConfigPath": "services/notification-service/tsconfig.app.json"
+      }
+    }
   }
 }

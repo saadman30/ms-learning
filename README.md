@@ -6,6 +6,7 @@ Evolution path:
 
 1. **Phase 1 (sync):** `POST /orders/sync` — transaction + `SELECT ... FOR UPDATE` in the request.
 2. **Phase 2 (async):** `POST /orders` — create `PENDING` order, enqueue BullMQ job, return immediately; worker completes processing.
+3. **Phase 3 (microservices):** three services + RabbitMQ — saga orchestration, outbox, idempotent consumers, retries/DLQ.
 
 ## Stack
 
@@ -14,7 +15,33 @@ Evolution path:
 - Redis 7 + BullMQ
 - Docker Compose: `api`, `worker`, `postgres`, `redis`
 
-## Quick start (Docker)
+## Quick start — Phase 3 microservices (Docker)
+
+```bash
+docker compose -f docker-compose.microservices.yml up --build
+```
+
+| Service | URL |
+|---------|-----|
+| Order API | http://localhost:3001 |
+| Inventory metrics/debug | http://localhost:3002 |
+| Notification metrics | http://localhost:3003 |
+| RabbitMQ management | http://localhost:15672 (guest/guest) |
+
+```bash
+curl -X POST http://localhost:3001/orders \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-1' \
+  -d '{"productId":1,"quantity":1}'
+
+./scripts/e2e-microservices.sh
+```
+
+**Full Phase 3 documentation:** [docs/PHASE3_GUIDE.md](./docs/PHASE3_GUIDE.md) — step-by-step flows, saga, outbox, idempotency, retries, experiments.
+
+Quick reference: [docs/MICROSERVICES_ARCHITECTURE.md](./docs/MICROSERVICES_ARCHITECTURE.md)
+
+## Quick start — Phase 1/2 monolith (Docker)
 
 ```bash
 docker compose up --build
@@ -128,6 +155,8 @@ watch -n1 'curl -s http://localhost:3000/metrics | jq "{queue:.queue,pending:.da
 
 ## Learning docs
 
+- [docs/PHASE3_GUIDE.md](./docs/PHASE3_GUIDE.md) — **Phase 3 complete guide** (start here for microservices)
+- [docs/MICROSERVICES_ARCHITECTURE.md](./docs/MICROSERVICES_ARCHITECTURE.md) — Phase 3 condensed reference
 - [docs/REQUEST_FLOW.md](./docs/REQUEST_FLOW.md) — **request-level walkthrough** with curl examples and timelines
 - [docs/ASYNC_ARCHITECTURE.md](./docs/ASYNC_ARCHITECTURE.md) — queue design, experiments, sync vs async
 - [docs/CONCURRENCY.md](./docs/CONCURRENCY.md) — locking, races, unsafe endpoint
@@ -135,15 +164,15 @@ watch -n1 'curl -s http://localhost:3000/metrics | jq "{queue:.queue,pending:.da
 ## Project layout
 
 ```
-src/
-  database/       # pg Pool
-  queue/          # BullMQ producer (API)
-  worker/         # BullMQ consumer (separate process)
-  orders/         # async + sync + unsafe flows
-  metrics/        # request latency + queue metrics
-  debug/
-sql/              # schema migrations
-load-tests/       # k6 + autocannon
+src/                    # Phase 1/2 monolith (sync + BullMQ async)
+services/               # Phase 3 microservices
+  order-service/
+  inventory-service/
+  notification-service/
+shared/src/             # events, RabbitMQ, outbox, consumers
+sql/                    # monolith migrations
+load-tests/             # k6 + autocannon (sync, async, micro)
+scripts/experiments/    # failure simulations
 docs/
 ```
 

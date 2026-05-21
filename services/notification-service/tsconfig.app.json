@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../dist/services/notification-service",
+    "rootDir": "../.."
+  },
+  "include": ["src/**/*", "../../shared/src/**/*"]
+}

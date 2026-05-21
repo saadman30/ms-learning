@@ -2,7 +2,9 @@
 
 This document walks through **one HTTP request** from the moment it hits the API until the system settles. It is written for learning: you should be able to follow along with `curl`, watch logs, and query the database to verify each step.
 
-There are two main paths in this project:
+> **Phase 3 (microservices):** This file covers the **Phase 1/2 monolith** on port 3000. For the RabbitMQ multi-service flow (ports 3001–3003), see **[PHASE3_GUIDE.md](./PHASE3_GUIDE.md)** — end-to-end saga, outbox, and per-service steps.
+
+There are two main paths in the monolith:
 
 | Endpoint | When the client is “done” | When inventory actually changes |
 |----------|---------------------------|----------------------------------|
