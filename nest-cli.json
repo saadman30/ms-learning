@@ -1,22 +1,13 @@
 {
   "$schema": "https://json.schemastore.org/nest-cli",
   "collection": "@nestjs/schematics",
-  "sourceRoot": "src",
+  "sourceRoot": "services/order-service/src",
   "compilerOptions": {
     "deleteOutDir": true
   },
   "monorepo": true,
   "root": "services/order-service",
   "projects": {
-    "monolith": {
-      "type": "application",
-      "root": ".",
-      "entryFile": "main",
-      "sourceRoot": "src",
-      "compilerOptions": {
-        "tsConfigPath": "tsconfig.json"
-      }
-    },
     "order-service": {
       "type": "application",
       "root": "services/order-service",
@@ -42,6 +33,24 @@
       "sourceRoot": "services/notification-service/src",
       "compilerOptions": {
         "tsConfigPath": "services/notification-service/tsconfig.app.json"
+      }
+    },
+    "api-gateway": {
+      "type": "application",
+      "root": "services/api-gateway",
+      "entryFile": "main",
+      "sourceRoot": "services/api-gateway/src",
+      "compilerOptions": {
+        "tsConfigPath": "services/api-gateway/tsconfig.app.json"
+      }
+    },
+    "monitoring-dashboard": {
+      "type": "application",
+      "root": "services/monitoring-dashboard",
+      "entryFile": "main",
+      "sourceRoot": "services/monitoring-dashboard/src",
+      "compilerOptions": {
+        "tsConfigPath": "services/monitoring-dashboard/tsconfig.app.json"
       }
     }
   }

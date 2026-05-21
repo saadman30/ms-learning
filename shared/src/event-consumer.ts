@@ -1,8 +1,22 @@
 import { Channel, ConsumeMessage } from 'amqplib';
 import { Pool } from 'pg';
-import { DomainEvent, EXCHANGE_DLX, EXCHANGE_EVENTS, EXCHANGE_RETRY } from './events';
+import {
+  DomainEvent,
+  EXCHANGE_DLX,
+  EXCHANGE_EVENTS,
+  EXCHANGE_RETRY,
+  isStaleEvent,
+  normalizeEvent,
+} from './events';
 import { ConsumerMetrics } from './consumer-metrics';
 import { StructuredLogger } from './structured-logger';
+import { CircuitBreaker } from './circuit-breaker';
+import {
+  getChaosConfig,
+  maybeInjectDbLatency,
+  shouldSimulateWorkerCrash,
+} from './chaos-engine';
+import { BackpressureMonitor } from './backpressure';
 
 export type EventHandler = (event: DomainEvent) => Promise<void>;
 
@@ -15,15 +29,28 @@ export interface EventConsumerOptions {
   logger: StructuredLogger;
   metrics: ConsumerMetrics;
   maxRetries?: number;
+  circuitBreaker?: CircuitBreaker;
+  backpressure?: BackpressureMonitor;
 }
 
 function parseEvent(msg: ConsumeMessage): DomainEvent {
-  return JSON.parse(msg.content.toString()) as DomainEvent;
+  return normalizeEvent(JSON.parse(msg.content.toString()) as DomainEvent);
 }
 
 function getRetryCount(msg: ConsumeMessage): number {
   const headers = msg.properties.headers ?? {};
   return parseInt(String(headers['x-retry-count'] ?? 0), 10);
+}
+
+function computeBackoffMs(retryCount: number): number {
+  const base = parseInt(process.env.RABBITMQ_BACKOFF_BASE_MS || '1000', 10);
+  const exponential = base * Math.pow(2, Math.max(0, retryCount - 1));
+  const jitter = Math.floor(Math.random() * base);
+  return exponential + jitter;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function isEventProcessed(
@@ -37,28 +64,41 @@ export async function isEventProcessed(
   return (result.rowCount ?? 0) > 0;
 }
 
+export async function getProcessedEventVersion(
+  pool: Pool,
+  eventId: string,
+): Promise<number | null> {
+  const result = await pool.query<{ event_version: number | null }>(
+    `SELECT event_version FROM processed_events WHERE event_id = $1`,
+    [eventId],
+  );
+  if (result.rowCount === 0) return null;
+  return result.rows[0].event_version;
+}
+
 export async function markEventProcessed(
   pool: Pool,
   event: DomainEvent,
 ): Promise<void> {
   await pool.query(
-    `INSERT INTO processed_events (event_id, event_type)
-     VALUES ($1, $2)
-     ON CONFLICT (event_id) DO NOTHING`,
-    [event.eventId, event.eventType],
+    `INSERT INTO processed_events (event_id, event_type, event_version)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (event_id) DO UPDATE SET
+       event_version = GREATEST(processed_events.event_version, EXCLUDED.event_version)`,
+    [event.eventId, event.eventType, event.version ?? 1],
   );
 }
 
 export function shouldSimulateRandomFailure(): boolean {
-  return process.env.SIMULATE_RANDOM_FAILURE === 'true';
+  const chaos = getChaosConfig();
+  if (chaos.requestFailureRate > 0) {
+    return Math.random() < chaos.requestFailureRate;
+  }
+  return process.env.SIMULATE_RANDOM_FAILURE === 'true' && Math.random() < 0.3;
 }
 
 export function getArtificialConsumerDelayMs(): number {
   return parseInt(process.env.ARTIFICIAL_CONSUMER_DELAY_MS || '0', 10);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function startRetryDispatcher(
@@ -73,11 +113,9 @@ export async function startRetryDispatcher(
       const routingKey =
         (msg.properties.headers?.['x-original-routing-key'] as string) ||
         msg.fields.routingKey;
-      const backoffMs =
-        parseInt(process.env.RABBITMQ_BACKOFF_BASE_MS || '1000', 10) *
-        Math.pow(2, Math.max(0, retryCount - 1));
+      const backoffMs = computeBackoffMs(retryCount);
 
-      options.logger.warn('Retry dispatcher waiting', {
+      options.logger.warn('Retry dispatcher waiting (exponential + jitter)', {
         status: 'retry_wait',
         routingKey,
         retryCount,
@@ -105,10 +143,9 @@ export async function startEventConsumer(
   handlers: Record<string, EventHandler>,
   options: EventConsumerOptions,
 ): Promise<void> {
-  const maxRetries = options.maxRetries ?? parseInt(
-    process.env.RABBITMQ_MAX_RETRIES || '3',
-    10,
-  );
+  const maxRetries =
+    options.maxRetries ??
+    parseInt(process.env.RABBITMQ_MAX_RETRIES || '5', 10);
 
   await channel.consume(options.queueName, (msg) => {
     if (!msg) return;
@@ -133,6 +170,7 @@ export async function startEventConsumer(
         options.logger.warn('No handler for event type', {
           eventId: event.eventId,
           correlationId: event.correlationId,
+          traceId: event.traceId,
           status: 'no_handler',
           eventType: event.eventType,
         });
@@ -143,18 +181,52 @@ export async function startEventConsumer(
       options.logger.log('Event received', {
         eventId: event.eventId,
         correlationId: event.correlationId,
+        traceId: event.traceId,
         status: 'received',
         eventType: event.eventType,
+        version: event.version,
       });
 
       try {
+        if (options.backpressure) {
+          const bp = await options.backpressure.evaluate(channel);
+          if (bp.paused) {
+            options.metrics.recordBackpressurePause();
+            options.logger.warn('Backpressure throttle — delaying consume', {
+              status: 'backpressure',
+              mainDepth: bp.mainDepth,
+              retryDepth: bp.retryDepth,
+              throttleDelayMs: bp.throttleDelayMs,
+            });
+            await sleep(bp.throttleDelayMs);
+          }
+        }
+
         const already = await isEventProcessed(options.pool, event.eventId);
         if (already) {
           options.metrics.recordIdempotentSkip();
           options.logger.log('Idempotent skip — event already processed', {
             eventId: event.eventId,
             correlationId: event.correlationId,
+            traceId: event.traceId,
             status: 'idempotent_skip',
+          });
+          channel.ack(msg);
+          return;
+        }
+
+        const storedVersion = await getProcessedEventVersion(
+          options.pool,
+          event.eventId,
+        );
+        if (isStaleEvent(storedVersion, event.version ?? 1)) {
+          options.metrics.recordOutOfOrderSkip();
+          options.logger.warn('Out-of-order event skipped', {
+            eventId: event.eventId,
+            correlationId: event.correlationId,
+            status: 'out_of_order',
+            incomingVersion: event.version,
+            storedVersion,
           });
           channel.ack(msg);
           return;
@@ -165,19 +237,34 @@ export async function startEventConsumer(
           await sleep(delayMs);
         }
 
-        if (shouldSimulateRandomFailure() && Math.random() < 0.3) {
-          throw new Error('Simulated random failure (30% chance)');
+        if (shouldSimulateWorkerCrash()) {
+          process.exit(1);
         }
 
-        await handler(event);
+        if (shouldSimulateRandomFailure()) {
+          throw new Error('Simulated random failure (chaos / 30% chance)');
+        }
+
+        await maybeInjectDbLatency();
+
+        const runHandler = () => handler(event);
+
+        if (options.circuitBreaker) {
+          await options.circuitBreaker.execute(runHandler);
+        } else {
+          await runHandler();
+        }
+
         await markEventProcessed(options.pool, event);
 
-        options.metrics.recordProcessed(Date.now() - start);
+        const latencyMs = Date.now() - start;
+        options.metrics.recordProcessed(latencyMs);
         options.logger.log('Event processed', {
           eventId: event.eventId,
           correlationId: event.correlationId,
+          traceId: event.traceId,
           status: 'processed',
-          durationMs: Date.now() - start,
+          latencyMs,
         });
 
         channel.ack(msg);
@@ -188,17 +275,17 @@ export async function startEventConsumer(
         options.logger.error('Event processing failed', {
           eventId: event!.eventId,
           correlationId: event!.correlationId,
+          traceId: event!.traceId,
           status: 'failed',
           retryCount,
           error: (err as Error).message,
+          circuitState: options.circuitBreaker?.getState(),
         });
 
         if (retryCount < maxRetries) {
           options.metrics.recordRetry();
           const nextRetry = retryCount + 1;
-          const backoffMs =
-            parseInt(process.env.RABBITMQ_BACKOFF_BASE_MS || '1000', 10) *
-            Math.pow(2, retryCount);
+          const backoffMs = computeBackoffMs(nextRetry);
 
           channel.publish(EXCHANGE_RETRY, options.queueName, msg.content, {
             persistent: true,
@@ -228,10 +315,11 @@ export async function startEventConsumer(
             },
           });
 
-          options.logger.error('Message moved to DLQ', {
+          options.logger.error('Message moved to DLQ (retry cap reached)', {
             eventId: event!.eventId,
             correlationId: event!.correlationId,
             status: 'dlq',
+            maxRetries,
           });
 
           channel.ack(msg);
@@ -255,5 +343,17 @@ export async function getQueueDepth(
     return messageCount;
   } catch {
     return -1;
+  }
+}
+
+export async function getQueueStats(channel: Channel, queueName: string) {
+  try {
+    const info = await channel.checkQueue(queueName);
+    return {
+      depth: info.messageCount,
+      consumers: info.consumerCount,
+    };
+  } catch {
+    return { depth: -1, consumers: 0 };
   }
 }

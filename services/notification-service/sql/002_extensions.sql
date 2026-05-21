@@ -1,0 +1,2 @@
+ALTER TABLE processed_events
+  ADD COLUMN IF NOT EXISTS event_version INTEGER NOT NULL DEFAULT 1;

@@ -1,15 +1,16 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
-import { CorrelationMiddleware } from '../../../shared/src/correlation.middleware';
+import { TracingMiddleware } from '../../../shared/src/tracing.middleware';
 import { OrdersController } from './orders.controller';
 import { MetricsController } from './metrics.controller';
+import { ChaosController } from './chaos.controller';
 import { RabbitModule } from './rabbit.module';
 
 @Module({
   imports: [RabbitModule],
-  controllers: [OrdersController, MetricsController],
+  controllers: [OrdersController, MetricsController, ChaosController],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(CorrelationMiddleware).forRoutes('*');
+    consumer.apply(TracingMiddleware).forRoutes('*');
   }
 }

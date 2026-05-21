@@ -2,7 +2,9 @@ export interface LogContext {
   serviceName: string;
   eventId?: string;
   correlationId?: string;
+  traceId?: string;
   status?: string;
+  latencyMs?: number;
   [key: string]: unknown;
 }
 

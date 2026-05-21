@@ -21,10 +21,14 @@ import type {
   OrderFailedPayload,
 } from '../../../shared/src/events';
 import { PG_POOL, DatabaseModule } from '../../../shared/src/database.module';
+import { CircuitBreaker } from '../../../shared/src/circuit-breaker';
+import { BackpressureMonitor } from '../../../shared/src/backpressure';
 import { NotificationService } from './notification.service';
 
 export const RABBIT_CHANNEL = 'RABBIT_CHANNEL';
 export const CONSUMER_METRICS = 'CONSUMER_METRICS';
+export const CONSUMER_CIRCUIT = 'CONSUMER_CIRCUIT';
+export const BACKPRESSURE_MONITOR = 'BACKPRESSURE_MONITOR';
 
 @Global()
 @Module({
@@ -32,18 +36,32 @@ export const CONSUMER_METRICS = 'CONSUMER_METRICS';
   providers: [
     NotificationService,
     ConsumerMetrics,
-    {
-      provide: CONSUMER_METRICS,
-      useExisting: ConsumerMetrics,
-    },
+    { provide: CONSUMER_METRICS, useExisting: ConsumerMetrics },
     {
       provide: RABBIT_CHANNEL,
       useFactory: async () => createChannel(true),
+    },
+    {
+      provide: CONSUMER_CIRCUIT,
+      useFactory: () =>
+        new CircuitBreaker({ name: 'notification-consumer' }),
+    },
+    {
+      provide: BACKPRESSURE_MONITOR,
+      useFactory: () => {
+        const config = SERVICE_QUEUE_CONFIG['notification-service'];
+        return new BackpressureMonitor({
+          mainQueue: config.main,
+          retryQueue: config.retry,
+        });
+      },
     },
   ],
   exports: [
     RABBIT_CHANNEL,
     CONSUMER_METRICS,
+    CONSUMER_CIRCUIT,
+    BACKPRESSURE_MONITOR,
     ConsumerMetrics,
     NotificationService,
     DatabaseModule,
@@ -58,9 +76,16 @@ export class RabbitModule implements OnModuleInit, OnModuleDestroy {
     @Inject(RABBIT_CHANNEL) private readonly channel: Channel,
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly metrics: ConsumerMetrics,
+    @Inject(CONSUMER_CIRCUIT) private readonly consumerBreaker: CircuitBreaker,
+    @Inject(BACKPRESSURE_MONITOR)
+    private readonly backpressure: BackpressureMonitor,
   ) {}
 
   onModuleInit() {
+    this.metrics.setActiveConsumers(
+      parseInt(process.env.RABBITMQ_PREFETCH || '5', 10),
+    );
+
     void startRetryDispatcher(this.channel, {
       retryQueueName: this.config.retry,
       logger: this.logger,
@@ -93,6 +118,8 @@ export class RabbitModule implements OnModuleInit, OnModuleDestroy {
         pool: this.pool,
         logger: this.logger,
         metrics: this.metrics,
+        circuitBreaker: this.consumerBreaker,
+        backpressure: this.backpressure,
       },
     );
   }

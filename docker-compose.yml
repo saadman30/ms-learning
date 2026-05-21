@@ -1,80 +1,251 @@
+# Distributed systems stress lab — scaled microservices + API gateway
+# Usage: docker compose up --build
+
+x-microservice-build: &microservice-build
+  build:
+    context: .
+    dockerfile: Dockerfile.microservice
+
+x-rabbit-env: &rabbit-env
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: 5672
+  RABBITMQ_USER: guest
+  RABBITMQ_PASSWORD: guest
+  RABBITMQ_MAX_RETRIES: "5"
+  RABBITMQ_BACKOFF_BASE_MS: "1000"
+  RABBITMQ_PREFETCH: "10"
+  OUTBOX_POLL_INTERVAL_MS: "300"
+  RECONCILIATION_INTERVAL_MS: "30000"
+  BACKPRESSURE_MAX_QUEUE_DEPTH: "80"
+  BACKPRESSURE_THROTTLE_MS: "750"
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: "5"
+  CIRCUIT_BREAKER_OPEN_MS: "12000"
+
 services:
-  postgres:
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+
+  postgres-order:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: core_monolith
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: order_db
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_order_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d core_monolith"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d order_db"]
       interval: 2s
       timeout: 5s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
+  postgres-inventory:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: inventory_db
+    volumes:
+      - postgres_inventory_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d inventory_db"]
       interval: 2s
       timeout: 5s
       retries: 10
 
-  api:
-    build: .
-    ports:
-      - "3000:3000"
+  postgres-notification:
+    image: postgres:16-alpine
     environment:
-      PORT: 3000
-      DATABASE_HOST: postgres
-      DATABASE_PORT: 5432
-      DATABASE_USER: postgres
-      DATABASE_PASSWORD: postgres
-      DATABASE_NAME: core_monolith
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      ARTIFICIAL_TX_DELAY: "false"
-      ARTIFICIAL_WORKER_DELAY_MS: "0"
-      SIMULATE_RANDOM_FAILURE: "false"
-      BULLMQ_JOB_ATTEMPTS: "3"
-      BULLMQ_BACKOFF_DELAY_MS: "1000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    command: ["sh", "-c", "node scripts/migrate.js && node dist/main.js"]
-    restart: on-failure
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: notification_db
+    volumes:
+      - postgres_notification_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d notification_db"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
 
-  worker:
-    build: .
+  api-gateway:
+    <<: *microservice-build
+    ports:
+      - "8080:8080"
     environment:
-      DATABASE_HOST: postgres
-      DATABASE_PORT: 5432
-      DATABASE_USER: postgres
-      DATABASE_PASSWORD: postgres
-      DATABASE_NAME: core_monolith
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      WORKER_CONCURRENCY: "2"
-      ARTIFICIAL_WORKER_DELAY_MS: "0"
-      SIMULATE_RANDOM_FAILURE: "false"
-      BULLMQ_JOB_ATTEMPTS: "3"
-      BULLMQ_BACKOFF_DELAY_MS: "1000"
+      PORT: 8080
+      SERVICE_NAME: api-gateway
+      ORDER_SERVICE_URLS: http://order-service-1:3001,http://order-service-2:3001,http://order-service-3:3001
+      GATEWAY_RATE_LIMIT_CAPACITY: "300"
+      GATEWAY_RATE_LIMIT_REFILL: "150"
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: "8"
+      CIRCUIT_BREAKER_OPEN_MS: "15000"
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      api:
+      order-service-1:
         condition: service_started
-    command: ["node", "dist/worker/main.js"]
+    command: ["node", "dist/services/api-gateway/services/api-gateway/src/main.js"]
     restart: on-failure
+
+  monitoring-dashboard:
+    <<: *microservice-build
+    ports:
+      - "8090:8090"
+    environment:
+      PORT: 8090
+    depends_on:
+      - api-gateway
+      - order-service-1
+      - inventory-service-1
+      - notification-service-1
+    command:
+      ["node", "dist/services/monitoring-dashboard/services/monitoring-dashboard/src/main.js"]
+    restart: on-failure
+
+  order-service-1: &order-service
+    <<: *microservice-build
+    environment: &order-env
+      PORT: 3001
+      SERVICE_NAME: order-service
+      INSTANCE_ID: order-1
+      DATABASE_HOST: postgres-order
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: order_db
+      <<: *rabbit-env
+      SIMULATE_RANDOM_FAILURE: "false"
+      ARTIFICIAL_CONSUMER_DELAY_MS: "0"
+    depends_on:
+      postgres-order:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command:
+      [
+        "sh",
+        "-c",
+        "SQL_DIR=services/order-service/sql DATABASE_HOST=postgres-order DATABASE_NAME=order_db node scripts/migrate-service.js && node dist/services/order-service/services/order-service/src/main.js",
+      ]
+    restart: on-failure
+
+  order-service-2:
+    <<: *order-service
+    environment:
+      <<: *order-env
+      INSTANCE_ID: order-2
+
+  order-service-3:
+    <<: *order-service
+    environment:
+      <<: *order-env
+      INSTANCE_ID: order-3
+
+  inventory-service-1: &inventory-service
+    <<: *microservice-build
+    environment: &inventory-env
+      PORT: 3002
+      SERVICE_NAME: inventory-service
+      INSTANCE_ID: inventory-1
+      DATABASE_HOST: postgres-inventory
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: inventory_db
+      <<: *rabbit-env
+      SIMULATE_RANDOM_FAILURE: "false"
+      ARTIFICIAL_CONSUMER_DELAY_MS: "0"
+    depends_on:
+      postgres-inventory:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      order-service-1:
+        condition: service_started
+    command:
+      [
+        "sh",
+        "-c",
+        "SQL_DIR=services/inventory-service/sql DATABASE_HOST=postgres-inventory DATABASE_NAME=inventory_db node scripts/migrate-service.js && node dist/services/inventory-service/services/inventory-service/src/main.js",
+      ]
+    restart: on-failure
+
+  inventory-service-2:
+    <<: *inventory-service
+    environment:
+      <<: *inventory-env
+      INSTANCE_ID: inventory-2
+
+  inventory-service-3:
+    <<: *inventory-service
+    environment:
+      <<: *inventory-env
+      INSTANCE_ID: inventory-3
+
+  inventory-service-4:
+    <<: *inventory-service
+    environment:
+      <<: *inventory-env
+      INSTANCE_ID: inventory-4
+
+  inventory-service-5:
+    <<: *inventory-service
+    environment:
+      <<: *inventory-env
+      INSTANCE_ID: inventory-5
+
+  notification-service-1: &notification-service
+    <<: *microservice-build
+    environment: &notification-env
+      PORT: 3003
+      SERVICE_NAME: notification-service
+      INSTANCE_ID: notification-1
+      DATABASE_HOST: postgres-notification
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: notification_db
+      <<: *rabbit-env
+      NOTIFICATION_DELAY_MS: "300"
+      ARTIFICIAL_CONSUMER_DELAY_MS: "0"
+      RABBITMQ_PREFETCH: "5"
+    depends_on:
+      postgres-notification:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      order-service-1:
+        condition: service_started
+    command:
+      [
+        "sh",
+        "-c",
+        "SQL_DIR=services/notification-service/sql DATABASE_HOST=postgres-notification DATABASE_NAME=notification_db node scripts/migrate-service.js && node dist/services/notification-service/services/notification-service/src/main.js",
+      ]
+    restart: on-failure
+
+  notification-service-2:
+    <<: *notification-service
+    environment:
+      <<: *notification-env
+      INSTANCE_ID: notification-2
+
+  notification-service-3:
+    <<: *notification-service
+    environment:
+      <<: *notification-env
+      INSTANCE_ID: notification-3
 
 volumes:
-  postgres_data:
+  postgres_order_data:
+  postgres_inventory_data:
+  postgres_notification_data:

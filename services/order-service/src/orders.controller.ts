@@ -11,7 +11,11 @@ import {
   Req,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { getCorrelationId } from '../../../shared/src/correlation.middleware';
+import {
+  getCorrelationId,
+  getTraceId,
+} from '../../../shared/src/tracing.middleware';
+import { maybeInjectRequestFailure, maybeInjectDbLatency } from '../../../shared/src/chaos-engine';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { OrdersService } from './orders.service';
 
@@ -26,8 +30,11 @@ export class OrdersController {
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
+    await maybeInjectRequestFailure();
+    await maybeInjectDbLatency();
     const correlationId = getCorrelationId(req);
-    return this.orders.createOrder(dto, correlationId, idempotencyKey);
+    const traceId = getTraceId(req);
+    return this.orders.createOrder(dto, correlationId, idempotencyKey, traceId);
   }
 
   @Get(':id')

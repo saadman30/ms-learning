@@ -65,10 +65,14 @@ export type EventPayload =
   | OrderConfirmedPayload
   | OrderFailedPayload;
 
+export const EVENT_SCHEMA_VERSION = 1;
+
 export interface DomainEvent<T extends EventPayload = EventPayload> {
   eventId: string;
   eventType: EventType;
   correlationId: string;
+  traceId?: string;
+  version: number;
   timestamp: string;
   payload: T;
 }
@@ -78,12 +82,30 @@ export function createEvent<T extends EventPayload>(
   correlationId: string,
   payload: T,
   eventId?: string,
+  traceId?: string,
 ): DomainEvent<T> {
   return {
     eventId: eventId ?? crypto.randomUUID(),
     eventType,
     correlationId,
+    traceId,
+    version: EVENT_SCHEMA_VERSION,
     timestamp: new Date().toISOString(),
     payload,
   };
+}
+
+export function normalizeEvent(raw: DomainEvent): DomainEvent {
+  return {
+    ...raw,
+    version: raw.version ?? 1,
+  };
+}
+
+export function isStaleEvent(
+  storedVersion: number | null,
+  incomingVersion: number,
+): boolean {
+  if (storedVersion === null) return false;
+  return incomingVersion < storedVersion;
 }

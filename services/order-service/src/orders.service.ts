@@ -39,6 +39,7 @@ export class OrdersService {
     dto: CreateOrderDto,
     correlationId: string,
     idempotencyKey?: string,
+    traceId?: string,
   ) {
     const client = await this.pool.connect();
 
@@ -85,6 +86,8 @@ export class OrdersService {
         'OrderCreated',
         correlationId,
         { orderId, productId: dto.productId, quantity: dto.quantity },
+        undefined,
+        traceId,
       );
 
       await this.outbox.insert(client, event);
@@ -103,6 +106,7 @@ export class OrdersService {
 
       this.logger.log('Order created — saga started', {
         correlationId,
+        traceId,
         eventId: event.eventId,
         status: 'INVENTORY_REQUESTED',
         orderId,

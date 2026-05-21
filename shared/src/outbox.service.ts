@@ -7,6 +7,8 @@ import {
   EXCHANGE_EVENTS,
 } from './events';
 import { StructuredLogger } from './structured-logger';
+import { CircuitBreaker } from './circuit-breaker';
+import { maybeInjectRabbitDelay } from './chaos-engine';
 
 export interface OutboxRow {
   id: string;
@@ -18,6 +20,17 @@ export interface OutboxRow {
 
 export class OutboxService {
   private interval: NodeJS.Timeout | null = null;
+  private readonly publishBreaker = new CircuitBreaker({
+    name: 'rabbitmq-publish',
+    failureThreshold: parseInt(
+      process.env.CIRCUIT_BREAKER_FAILURE_THRESHOLD || '5',
+      10,
+    ),
+    openDurationMs: parseInt(
+      process.env.CIRCUIT_BREAKER_OPEN_MS || '10000',
+      10,
+    ),
+  });
 
   constructor(
     private readonly pool: Pool,
@@ -27,6 +40,10 @@ export class OutboxService {
       10,
     ),
   ) {}
+
+  getPublishCircuitBreaker(): CircuitBreaker {
+    return this.publishBreaker;
+  }
 
   async insert(
     client: { query: Pool['query'] },
@@ -92,42 +109,62 @@ export class OutboxService {
           ? (JSON.parse(row.payload) as DomainEvent)
           : row.payload;
 
-      const ok = channel.publish(
-        EXCHANGE_EVENTS,
-        row.routing_key,
-        Buffer.from(JSON.stringify(event)),
-        {
-          persistent: true,
-          contentType: 'application/json',
-          headers: {
-            eventId: event.eventId,
-            correlationId: event.correlationId,
-            eventType: event.eventType,
-          },
-        },
-      );
+      try {
+        await this.publishBreaker.execute(async () => {
+          await maybeInjectRabbitDelay();
 
-      if (!ok) {
-        this.logger.warn('Outbox channel buffer full', {
+          const ok = channel!.publish(
+            EXCHANGE_EVENTS,
+            row.routing_key,
+            Buffer.from(JSON.stringify(event)),
+            {
+              persistent: true,
+              contentType: 'application/json',
+              headers: {
+                eventId: event.eventId,
+                correlationId: event.correlationId,
+                traceId: event.traceId,
+                eventType: event.eventType,
+                version: event.version,
+              },
+            },
+          );
+
+          if (!ok) {
+            this.logger.warn('Outbox channel buffer full', {
+              eventId: event.eventId,
+              correlationId: event.correlationId,
+              traceId: event.traceId,
+              status: 'backpressure',
+            });
+            throw new Error('RabbitMQ publish buffer full');
+          }
+
+          await this.pool.query(
+            `UPDATE outbox SET published_at = NOW() WHERE id = $1`,
+            [row.id],
+          );
+        });
+
+        published++;
+
+        this.logger.log('Event published from outbox', {
           eventId: event.eventId,
           correlationId: event.correlationId,
-          status: 'backpressure',
+          traceId: event.traceId,
+          status: 'published',
+          eventType: event.eventType,
+        });
+      } catch (err) {
+        this.logger.warn('Outbox publish blocked', {
+          eventId: event.eventId,
+          correlationId: event.correlationId,
+          status: 'publish_blocked',
+          error: (err as Error).message,
+          circuit: this.publishBreaker.snapshot(),
         });
         break;
       }
-
-      await this.pool.query(
-        `UPDATE outbox SET published_at = NOW() WHERE id = $1`,
-        [row.id],
-      );
-      published++;
-
-      this.logger.log('Event published from outbox', {
-        eventId: event.eventId,
-        correlationId: event.correlationId,
-        status: 'published',
-        eventType: event.eventType,
-      });
     }
 
     return published;

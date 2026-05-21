@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../dist/services/monitoring-dashboard",
+    "rootDir": "../.."
+  },
+  "include": ["src/**/*", "../../shared/src/**/*"]
+}
