@@ -167,5 +167,6 @@ watch -n1 'curl -s http://localhost:3000/metrics | jq "{queue:.queue, pending:.d
 
 ## Related docs
 
+- [BULLMQ_AND_REDIS.md](./BULLMQ_AND_REDIS.md) — Redis and BullMQ concepts, key layout, producer/consumer code
 - [REQUEST_FLOW.md](./REQUEST_FLOW.md) — step-by-step request/worker flow with curl examples
 - [CONCURRENCY.md](./CONCURRENCY.md) — `FOR UPDATE`, unsafe endpoint, race conditions

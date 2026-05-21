@@ -574,6 +574,7 @@ After reading this doc, you should be able to answer:
 
 ## Related docs
 
+- [BULLMQ_AND_REDIS.md](./BULLMQ_AND_REDIS.md) — Redis + BullMQ educational guide (concepts, keys, code)
 - [ASYNC_ARCHITECTURE.md](./ASYNC_ARCHITECTURE.md) — experiments (slow worker, Redis/Postgres failure, load tests)
 - [CONCURRENCY.md](./CONCURRENCY.md) — `FOR UPDATE`, unsafe endpoint, race conditions
 - [README.md](../README.md) — commands and environment variables

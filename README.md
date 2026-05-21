@@ -129,6 +129,7 @@ watch -n1 'curl -s http://localhost:3000/metrics | jq "{queue:.queue,pending:.da
 ## Learning docs
 
 - [docs/REQUEST_FLOW.md](./docs/REQUEST_FLOW.md) — **request-level walkthrough** with curl examples and timelines
+- [docs/BULLMQ_AND_REDIS.md](./docs/BULLMQ_AND_REDIS.md) — **Redis + BullMQ deep dive** with concepts and code from this repo
 - [docs/ASYNC_ARCHITECTURE.md](./docs/ASYNC_ARCHITECTURE.md) — queue design, experiments, sync vs async
 - [docs/CONCURRENCY.md](./docs/CONCURRENCY.md) — locking, races, unsafe endpoint
 
