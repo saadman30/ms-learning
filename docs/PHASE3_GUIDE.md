@@ -335,6 +335,8 @@ All events share the envelope in `shared/src/events.ts`:
 
 ## Saga orchestration
 
+> **Deep dive:** [SAGA_GUIDE.md](./SAGA_GUIDE.md) — full explanation of the saga pattern, orchestration vs choreography, compensation, idempotency, and code map.
+
 This lab uses a **central orchestrator**: the order service drives lifecycle based on inventory outcomes. There is no cross-DB transaction.
 
 ```
@@ -788,6 +790,7 @@ DLQ means “this message needs human or tooling attention.” It is a safety va
 
 ## Related documentation
 
+- [SAGA_GUIDE.md](./SAGA_GUIDE.md) — saga pattern deep dive
 - [MICROSERVICES_ARCHITECTURE.md](./MICROSERVICES_ARCHITECTURE.md) — condensed architecture reference
 
 Inventory reservation uses `SELECT … FOR UPDATE` inside a local transaction — the same locking idea as a monolith, but scoped to one service’s database.

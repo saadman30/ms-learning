@@ -58,6 +58,7 @@ curl -X POST http://localhost:3002/debug/reset-inventory \
 ## Documentation
 
 - **[docs/PHASE3_GUIDE.md](./docs/PHASE3_GUIDE.md)** — complete guide (start here)
+- **[docs/SAGA_GUIDE.md](./docs/SAGA_GUIDE.md)** — saga pattern deep dive
 - **[docs/MICROSERVICES_ARCHITECTURE.md](./docs/MICROSERVICES_ARCHITECTURE.md)** — condensed reference
 
 ## Failure experiments

@@ -213,3 +213,4 @@ scripts/experiments/
 ## Related docs
 
 - [PHASE3_GUIDE.md](./PHASE3_GUIDE.md) — **complete learning guide**
+- [SAGA_GUIDE.md](./SAGA_GUIDE.md) — **saga pattern deep dive**
